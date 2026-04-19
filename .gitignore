@@ -1,0 +1,18 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# n8n local state (never commit to a public workflow template)
+.n8n/
+*.env
+
+# Logs
+*.log
+
+# Transient skills cache (auto-cloned at build time, not source)
+.claude/skills/

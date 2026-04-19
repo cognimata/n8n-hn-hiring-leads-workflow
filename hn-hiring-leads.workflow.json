@@ -1,0 +1,195 @@
+{
+  "name": "HN Hiring Leads Prospector",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "kw-1",
+              "name": "icpKeywords",
+              "value": "=[\"python\", \"remote\", \"ai\"]",
+              "type": "array"
+            },
+            {
+              "id": "kw-2",
+              "name": "maxLeads",
+              "value": 50,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Set ICP Filter",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        460,
+        300
+      ],
+      "notes": "Edit icpKeywords to match your Ideal Customer Profile. Comments must contain ALL keywords are not required — ANY match keeps the lead. Set to [] to keep every comment."
+    },
+    {
+      "parameters": {
+        "url": "https://hn.algolia.com/api/v1/search_by_date",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "tags",
+              "value": "story,author_whoishiring"
+            },
+            {
+              "name": "query",
+              "value": "Ask HN: Who is hiring"
+            },
+            {
+              "name": "hitsPerPage",
+              "value": "10"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "name": "Find Latest Hiring Thread",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pick the most recent story that actually starts with the hiring-thread title.\n// whoishiring also posts \"Who wants to be hired?\" and \"Freelancer?\" threads.\nconst hits = $input.first().json.hits || [];\nconst hiring = hits.find(h => /who is hiring/i.test(h.title || ''));\nif (!hiring) {\n  throw new Error('No \"Ask HN: Who is hiring?\" thread found in recent whoishiring posts.');\n}\nreturn [{\n  json: {\n    storyId: hiring.objectID,\n    storyTitle: hiring.title,\n    storyCreatedAt: hiring.created_at\n  }\n}];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "name": "Pick Story Id",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://hn.algolia.com/api/v1/items/{{ $json.storyId }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000005",
+      "name": "Fetch Thread Comments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1120,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flatten top-level comments of the HN \"Who is hiring?\" thread into\n// one item per lead candidate. Applies the ICP keyword filter from\n// the \"Set ICP Filter\" node and extracts any URLs / emails present.\n\nconst thread = $input.first().json;\nconst filter = $('Set ICP Filter').first().json;\nconst icpKeywords = Array.isArray(filter.icpKeywords) ? filter.icpKeywords : [];\nconst maxLeads = Number(filter.maxLeads) > 0 ? Number(filter.maxLeads) : 50;\nconst keywordsLower = icpKeywords\n  .map(k => String(k || '').toLowerCase().trim())\n  .filter(Boolean);\n\nconst stripHtml = (html) => String(html || '')\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/&#x2F;/g, '/')\n  .replace(/&quot;/g, '\"')\n  .replace(/&#x27;/g, \"'\")\n  .replace(/&amp;/g, '&')\n  .replace(/&lt;/g, '<')\n  .replace(/&gt;/g, '>')\n  .replace(/&nbsp;/g, ' ')\n  .replace(/\\s+/g, ' ')\n  .trim();\n\nconst urlRe = /https?:\\/\\/[^\\s<>\"'()]+/gi;\nconst emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/g;\n\nconst topLevel = Array.isArray(thread.children) ? thread.children : [];\nconst leads = [];\n\nfor (const c of topLevel) {\n  if (!c || c.type !== 'comment') continue;\n  if (!c.text) continue;\n\n  const plain = stripHtml(c.text);\n  if (!plain) continue;\n  const plainLower = plain.toLowerCase();\n\n  let matched = [];\n  if (keywordsLower.length > 0) {\n    matched = keywordsLower.filter(k => plainLower.includes(k));\n    if (matched.length === 0) continue;\n  }\n\n  const urls = Array.from(new Set(\n    (c.text.match(urlRe) || []).map(u => u.replace(/[.,;:!?)\\]]+$/, ''))\n  ));\n  const emails = Array.from(new Set(plain.match(emailRe) || []));\n\n  const headline = plain.split(/[.|\\u2013\\u2014]/)[0].trim().slice(0, 140);\n\n  leads.push({\n    json: {\n      source: 'hn-who-is-hiring',\n      threadId: thread.id,\n      threadTitle: thread.title,\n      commentId: c.id,\n      author: c.author,\n      postedAt: c.created_at,\n      matchedKeywords: matched,\n      headline,\n      urls,\n      emails,\n      permalink: 'https://news.ycombinator.com/item?id=' + c.id,\n      excerpt: plain.slice(0, 500)\n    }\n  });\n\n  if (leads.length >= maxLeads) break;\n}\n\nif (leads.length === 0) {\n  return [{\n    json: {\n      source: 'hn-who-is-hiring',\n      threadId: thread.id,\n      threadTitle: thread.title,\n      matchedKeywords: [],\n      note: 'No top-level comments matched the ICP keywords.'\n    }\n  }];\n}\n\nreturn leads;"
+      },
+      "id": "a1000000-0000-4000-8000-000000000006",
+      "name": "Extract Leads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set ICP Filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set ICP Filter": {
+      "main": [
+        [
+          {
+            "node": "Find Latest Hiring Thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Latest Hiring Thread": {
+      "main": [
+        [
+          {
+            "node": "Pick Story Id",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick Story Id": {
+      "main": [
+        [
+          {
+            "node": "Fetch Thread Comments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Thread Comments": {
+      "main": [
+        [
+          {
+            "node": "Extract Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}
